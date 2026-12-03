@@ -6,333 +6,536 @@ colorTo: indigo
 sdk: docker
 app_port: 8000
 pinned: false
-short_description: Arabic customer-service voice agent (STT, LLM, TTS)
+short_description: Real-time Arabic customer-service voice agent (< 3s latency)
 ---
 
-# Arabic AI Voice Agent (وكيل الذكاء الاصطناعي الصوتي العربي)
-**Cellula Technologies — NLP Internship**
+# 🎙️ Arabic AI Voice Agent | وكيل الذكاء الاصطناعي الصوتي باللغة العربية
 
-An intelligent, real-time Arabic voice assistant capable of understanding spoken Arabic (Modern Standard Arabic and Egyptian Colloquial Arabic), reasoning through a customer service agent, and responding naturally via male or female synthetic Arabic speech with **< 3.0 seconds end-to-end latency**.
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.110%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-Stateful_Agent-1C3C3C?logo=langchain&logoColor=white)](https://github.com/langchain-ai/langgraph)
+[![Latency](https://img.shields.io/badge/Voice_Latency-%3C%203.0s-brightgreen)](#voice-engine)
+[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](#deployment)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
+An end-to-end, real-time **Arabic AI Customer Service Voice Agent** capable of understanding spoken **Modern Standard Arabic (الفصحى)** and **Egyptian Colloquial Arabic (العامية المصرية)**, maintaining multi-turn context via a stateful **LangGraph** workflow, executing confirmed **Email** and **Telegram** actions with strict security safeguards, and responding naturally in **male or female Arabic voices** with **< 3.0 seconds end-to-end latency**.
 
 ---
 
-## 🚀 Voice Pipeline Architecture (Member 1)
+## 📑 Table of Contents
 
+- [Key Capabilities & Requirements Mapping](#capabilities)
+- [System Architecture](#architecture)
+- [Real-Time Voice Engine & Sub-3.0s Latency](#voice-engine)
+- [Intelligent Customer Service & Action Safeguards](#safeguards)
+- [Project Structure](#project-structure)
+- [Installation & Setup](#installation)
+- [Configuration Guide (TTS, Email, Telegram)](#configuration)
+- [Running the Application](#running)
+- [Backend API Reference](#api-reference)
+- [Docker & Cloud Deployment](#deployment)
+- [Experimental Results & Benchmarks](#benchmarks)
+- [Testing & Reproducibility](#testing)
+- [License](#license)
+
+---
+
+<a id="capabilities"></a>
+## ✨ Key Capabilities & Requirements Mapping
+
+| Core Requirement | Engineering Implementation |
+| :--- | :--- |
+| **⚡ Real-Time Voice Interaction (`< 3.0s`)** | **Sub-3-second** speech-to-speech pipeline combining **Groq LPU `whisper-large-v3-turbo`** STT (~380–950 ms), deterministic 4-node **LangGraph** reasoning (~358–483 ms mean), and local ONNX **TinyVoca Arabic** CPU synthesis (~395 ms via parallel `CATTEncoderOnly` diacritization), achieving **~1.2s – 2.3s total turn latency** (plus verified **2.99s** turns on Egyptian queries with `ar-EG-SalmaNeural`). Includes a live client-side latency clock in the Web UI. |
+| **🗣️ Egyptian & MSA Arabic Support** | Whisper STT prompt biasing for Egyptian e-commerce vocabulary, dual dialect-aware system prompts (`EGYPTIAN_SYSTEM_PROMPT` & `MSA_SYSTEM_PROMPT`) selected per turn via lexical dialect detection, Arabic orthographic normalization (`أ/إ/آ → ا`, `ة → ه`, `ى → ي`, `٠–٩ → 0–9`), and full MSA phonological rules in the local TTS frontend. |
+| **🤝 Intelligent Customer Service** | Grounded in an **18-entry e-commerce FAQ knowledge base** retrieved in **< 2 ms**; tracks `customer_name`, `order_id`, `customer_email`, and `current_issue` across multi-turn sessions via `MemorySaver`; handles complaints empathetically; refuses out-of-scope hallucinations; and escalates unresolved issues to a human agent (`escalate_to_human`). |
+| **📨 Email & Telegram Actions + Safeguards** | Real outbound integrations via **SMTP (Gmail) / Resend HTTPS API** (with RTL HTML email formatting and optional domain allowlists) and **Telegram Bot API**. Protected by an architectural **LangGraph Confirmation Gate** (two-turn explicit user approval before sending), anti-fabrication email checks, **`X-API-Key` authentication**, and sliding-window **rate limiting**. |
+| **🚻 Male & Female Voice Selection** | Live UI and API voice switching (`female` / `male`) across **three pluggable TTS engines**: **Hugging Face TinyVoca CPU** (calibrated ~247 Hz female & ~155 Hz male), **ElevenLabs** (`Sarah` & `Adam`), and **Microsoft Edge-TTS** (`ar-EG-SalmaNeural` & `ar-EG-ShakirNeural`, plus MSA `Zariyah` & `Hamed`). |
+| **🚀 FastAPI, RTL Web UI, & Docker** | Production **FastAPI** server with interactive OpenAPI docs (`/docs`), zero-build responsive **RTL Arabic Web UI**, non-root `Dockerfile` with health checks, `docker-compose.yml`, and automated **Hugging Face Spaces** deployment (`scripts/deploy_hf.sh`). |
+
+---
+
+<a id="architecture"></a>
+## 🏗️ System Architecture
+
+### 1. End-to-End Real-Time Voice Pipeline
+
+```mermaid
+flowchart LR
+    Mic["🎙️ Browser Mic
+(WebM / Opus)"] --> API["⚡ FastAPI
+POST /chat/voice"]
+    API --> STT["📝 STT Stage (≤ 1.0s)
+Groq Whisper Large-v3-Turbo
++ Faster-Whisper CPU Fallback"]
+    STT --> Guard{"🛡️ Silence &
+Hallucination Guard"}
+    Guard -- "Silence / Noise" --> Cache["⚡ Cached Retry Audio
+(< 1 ms)"]
+    Guard -- "Clean Arabic Text" --> Agent["🧠 LangGraph Agent (≤ 1.0s)
+Memory + < 2ms FAQ + Tools"]
+    Agent --> TTS["🔊 Multi-Engine TTS (≤ 0.8s)
+TinyVoca CPU (~395ms)
+ElevenLabs | Edge-TTS"]
+    Cache --> Speaker["🔈 Browser Speaker
++ Live < 3.0s Clock"]
+    TTS --> Speaker
 ```
-[Customer Mic] 
-      │ (WebM/Opus Audio)
-      ▼
-[STT Engine: Groq Whisper Large-v3-Turbo] (≤ 1.0s)
-      │ (Biased with Egyptian customer-service prompt)
-      ▼
-[Agent Reasoning: LangGraph / LLM Stub] (≤ 1.0s)
-      │ (Strict store guardrails, 1-3 short plain Arabic sentences)
-      ▼
-[TTS Engine: ElevenLabs / Edge-TTS / Hugging Face CPU] (≤ 0.8s)
-      │ (ElevenLabs: Sarah/Adam | Edge: Salma/Shakir | HF: TinyVoca)
-      ▼
-[Browser Speaker + Live Latency Display] (< 3.0s Total)
-```
 
-### Key Technical Highlights:
-- **Ultra-Fast STT:** Primary speech-to-text powered by Groq's LPU-accelerated `whisper-large-v3-turbo` with Egyptian vocabulary biasing and an automatic local `faster-whisper` (`small`, int8 CPU) fallback.
-- **Silence & Hallucination Guard:** Rejects silence and suppresses common Whisper hallucinations (`no_speech_prob > 0.6` filtering), safely responding with a polite retry prompt without overwhelming the LLM agent.
-- **Multi-Provider Arabic TTS:** High-fidelity speech synthesis supporting **ElevenLabs** (`eleven_multilingual_v2`), **Microsoft Edge-TTS** (`ar-EG-SalmaNeural` & `ar-EG-ShakirNeural`), and offline CPU **Hugging Face** (`oddadmix/tiny-voca-arabic`). Features automatic fallback to Edge-TTS if quotas are exhausted.
-- **Sub-400ms Local TTS on CPU:** Powered by a non-autoregressive `CATTEncoderOnly` diacritizer (~48ms parallel pass) and multi-threaded ONNX Runtime, delivering complete offline 24 kHz WAV synthesis in under 400ms without GPU or paid API quota.
-- **Calibrated Voice Modulations & Full Message Audio:** Distinct male and female vocal profiles (calibrated down to ~150–160 Hz for male and ~247 Hz for female) with full message playback up to 1,000 characters without mid-sentence truncation.
-- **Strict Domain Guardrails:** LangGraph agent strictly stays in-character for e-commerce customer service and politely deflects general-knowledge or out-of-domain queries.
-- **In-Memory Audio Caching:** Pre-caches recurring system phrases (greetings, retry prompts) for sub-millisecond audio delivery.
-- **Real-Time RTL Web UI:** Built with vanilla HTML5/CSS3/JS with dynamic 3-engine TTS switching (ElevenLabs / Edge-TTS / Hugging Face) and voice selection. Measures and reports real client-side end-to-end latency clock ($t_{\text{playing}} - t_{\text{stop recording}}$) with a live visual badge against the 3.0s target.
+### 2. Stateful LangGraph Agent & Architectural Confirmation Gate
+
+Rather than using an unconstrained ReAct loop that can incur unpredictable multi-step LLM delays, the conversational agent (`app/agent/graph.py`) executes a deterministic **4-node `StateGraph`** compiled with a session-isolated `MemorySaver` checkpointer:
+
+```mermaid
+flowchart TD
+    Input(["User Utterance + session_id"]) --> Prep["1. prepare_turn
+• Regex Slot Extraction (Name, Order ID, Email)
+• Dialect Detection (Egyptian vs. MSA)
+• Sub-2ms Weighted Top-3 FAQ Retrieval"]
+    Prep --> Gate{"2. confirmation_gate
+Pending Email / Telegram?"}
+    Gate -- "Confirmed (نعم / أيوة / ابعت)" --> Exec["Execute Live SMTP / Resend
+or Telegram Bot API"]
+    Gate -- "Rejected (لا / إلغاء / بلاش)" --> Cancel["Cancel Cleanly
+(Zero Side Effects)"]
+    Gate -- "Normal Conversational Turn" --> LLM["3. agent_llm
+Groq Qwen 27B + Fast Failover
+Stage Tools & Anti-Fabrication Guard"]
+    Exec --> Final["4. finalize
+Plain-Arabic Sanitizer (1–3 Short Sentences)
+Update Session State & Latency"]
+    Cancel --> Final
+    LLM --> Final
+    Final --> Out(["Plain Arabic Reply + Action Metadata"])
+```
 
 ---
 
+<a id="voice-engine"></a>
+## ⚡ Real-Time Voice Engine & Sub-3.0s Latency
+
+Speed is the highest-priority requirement of this system (**target: `< 3.0 seconds`** from the end of customer speech to the start of audio playback). Every stage of the voice pipeline was engineered and optimized to meet this budget:
+
+### Stage-by-Stage Latency Engineering
+
+1. **Speech-to-Text (`app/speech/stt.py`) — ~380–950 ms typical:**
+   - **Primary Engine:** Groq LPU-accelerated `whisper-large-v3-turbo` (`language="ar"`, `temperature=0.0`) biased with an Egyptian customer-service prompt (`"ازيك، عايز أسأل عن الطلب بتاعي، الشكوى، الدفع، الشحن، الاسترجاع."`).
+   - **Offline Fallback:** Lazy-loaded local `faster-whisper` (`small`, `int8` quantized CPU) offloaded via `asyncio.to_thread`.
+   - **Silence & Hallucination Guard:** Rejects empty payloads (`< 2 KB`), filters segments with `no_speech_prob > 0.60`, blocks known Whisper subtitle hallucinations (e.g., *"شكراً للمشاهدة"*), and immediately serves a pre-cached polite retry prompt in **< 1 ms** without calling the LLM.
+
+2. **Agent Reasoning (`app/agent/`) — ~358–483 ms mean:**
+   - **Zero Embedding Overhead:** In-memory weighted lexical + prefix-tolerant Arabic FAQ index (`app/agent/kb.py`) retrieves the top-3 relevant policies in **< 2 ms**.
+   - **Compact Context Window:** Sliding window trims active LLM input to the last 8 messages while retaining extracted customer slots in `AgentState`.
+   - **Voice-First Output Budget:** Prompts and post-processing enforce plain, markdown-free Arabic capped at 1–3 short sentences so downstream TTS begins immediately.
+
+3. **Multi-Provider Text-to-Speech (`app/speech/tts.py` & `app/speech/hf_tts/`) — Achieving `< 3.0s` End-to-End:**
+   During initial benchmarking, network-buffered cloud `Edge-TTS` showed high variance (especially on the male `ShakirNeural` voice due to remote service throttling). To achieve deterministic **sub-3.0-second** real-time response, the team integrated a **3-provider TTS architecture** switchable live from the UI or `.env`:
+
+| TTS Engine | Provider Key | Voices (Female / Male) | Mode & Format | Typical TTS Time | Typical End-to-End Turn |
+| :--- | :--- | :--- | :--- | :---: | :---: |
+| **Hugging Face TinyVoca CPU** *(Recommended for `< 3s`)* | `huggingface` | Calibrated Female (~247 Hz) & Male (~155 Hz) | **100% Offline CPU** (`ONNX`, 24 kHz WAV) | **~350 – 450 ms** | **~1.2s – 2.3s ✅ (`< 3.0s`)** |
+| **ElevenLabs Neural** | `elevenlabs` | **Sarah** (`EXAVITQu4...`) & **Adam** (`pNInz6ob...`) | Cloud API (`eleven_multilingual_v2`, MP3) + Auto Edge Fallback | ~600 – 1,200 ms | **~1.6s – 2.8s ✅ (`< 3.0s`)** |
+| **Microsoft Edge-TTS** | `edge` | **Salma** (`ar-EG-SalmaNeural`) & **Shakir** (`ar-EG-ShakirNeural`) | Free Cloud WebSocket (MP3, zero API keys) | ~1.7s – 3.5s *(Salma)* | **2.99s ✅** *(short Salma turns)* |
+
+#### How Local TinyVoca Achieves ~395 ms Arabic TTS on CPU (`app/speech/hf_tts/`)
+- **Parallel ONNX Tashkeel (~48 ms):** Uses a non-autoregressive `CATTEncoderOnly` transformer (`app/speech/hf_tts/catt/`) to diacritize entire Arabic sentences in a single parallel forward pass instead of slow character-by-character decoding.
+- **Rule-Based Arabic Phonemizer:** Converts diacritized Arabic into phonemes and stress markers (`app/speech/hf_tts/arabic_frontend.py`), handling sun/moon letter assimilation (*al-shams → aʃʃams*), *hamzat al-wasl* elision, *shadda* gemination, *tanween*, pausal endings, emphatic vowel backing, and Arabic number expansion (`app/speech/hf_tts/numbers.py`).
+- **Multi-Threaded ONNX Synthesis & Vocal Calibration:** Runs the compact 4.5M-parameter `oddadmix/tiny-voca-arabic` model on `CPUExecutionProvider` with pre-warmed sessions and calibrated fundamental frequency profiles (`pitch_shift = 2.5` for natural female ~247 Hz; `pitch_shift = -11.0, pitch_range = 0.55` for natural male ~150–160 Hz).
+
+4. **True Client-Side Latency Measurement (`frontend/app.js`):**
+   - Keeps the browser microphone `MediaStream` warm across turns and measures real user-perceived latency from button release to audible speaker playback:
+     $$\text{Latency}_{\text{client}} = t_{\text{audio playing}} - t_{\text{recording stopped}}$$
+   - Displays per-stage server timings (`STT`, `LLM`, `TTS`, `Server Total`) alongside a live green/red **`< 3.0s` target badge** and session min/mean/max statistics.
+
+---
+
+<a id="safeguards"></a>
+## 🛡️ Intelligent Customer Service & Action Safeguards
+
+### E-Commerce Knowledge Base (`app/agent/knowledge_base.json`)
+Covers **18 realistic Egyptian e-commerce store policies**: working hours, order tracking, order cancellation, 14-day returns & refunds, damaged/wrong items, Cairo & governorate shipping fees, delivery timelines, Cash-on-Delivery (COD) & card payments, pre-dispatch address/size modifications, courier call-ahead coordination, promo codes, tax invoices, account recovery, product warranty, and human escalation.
+
+### Multi-Layer Communication Safeguards
+1. **Mandatory Two-Turn Confirmation Gate:** Invoking `request_send_email` or `request_send_telegram` **never** dispatches a message directly. It stages `pending_action` in `AgentState`, sets `needs_confirmation=True`, and asks the customer to confirm in Arabic. Only an explicit affirmative reply (*"نعم"*, *"أيوة"*, *"تمام"*, *"موافق"*, *"ابعت"*) on the next turn triggers delivery; rejection (*"لا"*, *"لأ"*, *"إلغاء"*, *"بلاش"*) cancels cleanly with zero sends.
+2. **Anti-Fabrication Email Guard:** Validates any tool email target against addresses explicitly provided by the customer in the session, blocking LLM-invented placeholder addresses (e.g., `user@example.com`) and prompting the customer for their real email first.
+3. **API Key Protection & Sliding-Window Rate Limiting:** Direct notification endpoints (`POST /send-email`, `POST /send-telegram`) verify `X-API-Key` using constant-time `hmac.compare_digest` (mandatory when `APP_ENV=production`) and enforce per-IP and per-agent sliding-window rate limits (`NOTIFY_RATE_LIMIT_PER_MIN`).
+4. **Domain Allowlist & Safe Simulation Mode:** Optional `EMAIL_ALLOWED_DOMAINS` restricts outbound recipients. When SMTP/Resend or Telegram credentials are omitted locally, confirmed actions run safely in `simulated` mode and record entries in `ACTION_LOG`.
+
+---
+
+<a id="project-structure"></a>
 ## 📦 Project Structure
 
 ```text
 arabic-ai-voice-agent/
 ├── app/
-│   ├── main.py                   # FastAPI entrypoint (routers, CORS, frontend, startup wiring)
+│   ├── main.py                      # FastAPI entrypoint, CORS, static UI mount, lifespan warmup
 │   ├── api/
-│   │   ├── chat.py               # POST /chat/text, POST /chat/voice
-│   │   ├── notify.py             # POST /send-email, POST /send-telegram (API key + rate limit)
-│   │   └── health.py             # GET /health
+│   │   ├── chat.py                  # POST /chat/text & POST /chat/voice
+│   │   ├── notify.py                # POST /send-email & POST /send-telegram (X-API-Key + rate limit)
+│   │   └── health.py                # GET /health (provider & integration liveness)
 │   ├── core/
-│   │   ├── config.py             # Environment-based settings
-│   │   └── security.py           # X-API-Key check, rate limiter
+│   │   ├── config.py                # Environment-driven settings & validation
+│   │   └── security.py              # Constant-time X-API-Key check & sliding-window RateLimiter
 │   ├── integrations/
-│   │   ├── email_client.py       # SMTP (Gmail etc.) or Resend API
-│   │   ├── telegram_client.py    # Telegram Bot API
-│   │   └── __init__.py           # Connects real senders to the agent's tools
-│   ├── models/schemas.py         # Request/response models
-│   ├── agent/                    # LangGraph customer-service agent (Member 2)
-│   └── speech/                   # STT, multi-engine TTS, voice pipeline (Member 1)
-│       ├── hf_tts/               # Local CPU TinyVoca TTS engine & CATT diacritizer
-│       ├── tts.py                # Multi-engine TTS router (Edge-TTS, ElevenLabs, Hugging Face)
-│       ├── stt.py                # Groq Whisper Turbo & faster-whisper fallback
-│       └── pipeline.py           # End-to-end voice turn orchestrator & latency tracker
-├── frontend/                     # RTL Arabic web UI (index.html, style.css, app.js)
-├── benchmarks/                   # STT accuracy and latency benchmarks + results
-├── tests/                        # pytest suites (speech, agent, backend)
-├── report/                       # LaTeX report sections and figures
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt              # Runtime dependencies
-├── requirements-dev.txt          # + tests, benchmarks, plots
-├── .env.example                  # Environment variables template
-├── INTEGRATION_NOTES.md
-└── README.md
+│   │   ├── __init__.py              # Wires live SMTP/Resend & Telegram handlers into agent tools
+│   │   ├── email_client.py          # Async SMTP (STARTTLS/SSL + RTL HTML) & Resend HTTPS client
+│   │   ├── telegram_client.py       # Async Telegram Bot API client
+│   │   └── errors.py                # Structured IntegrationError exceptions
+│   ├── models/
+│   │   └── schemas.py               # Pydantic request/response contracts
+│   ├── agent/                       # Conversational AI Customer Service Agent
+│   │   ├── graph.py                 # 4-node LangGraph workflow & confirmation gate
+│   │   ├── prompts.py               # Egyptian & MSA system prompts + dialect detector
+│   │   ├── kb.py                    # Sub-2ms weighted Arabic FAQ retriever
+│   │   ├── knowledge_base.json      # 18-entry Arabic store policy dataset
+│   │   ├── memory.py                # MemorySaver checkpointer, regex slot extractor, window trimmer
+│   │   ├── tools.py                 # Staging tools, pluggable dispatchers, escalation & ACTION_LOG
+│   │   ├── state.py                 # Typed AgentState & AgentResult definitions
+│   │   └── text_utils.py            # Arabic normalization & plain-speech text sanitizer
+│   └── speech/                      # Real-Time Speech Pipeline
+│       ├── pipeline.py              # run_voice_turn orchestrator & per-stage LatencyTracker
+│       ├── stt.py                   # Groq Whisper Large-v3-Turbo + Faster-Whisper fallback + guard
+│       ├── tts.py                   # Multi-engine TTS router (TinyVoca, ElevenLabs, Edge-TTS) + cache
+│       ├── hf_tts/                  # Local CPU TinyVoca ONNX TTS + CATT parallel diacritizer
+│       │   ├── engine.py            # TinyVocaEngine (24 kHz WAV, male/female pitch calibration)
+│       │   ├── arabic_frontend.py   # MSA phonological rules & stress assignment
+│       │   ├── numbers.py           # Arabic number-to-words expansion
+│       │   └── catt/                # ONNX CATTEncoderOnly fast Arabic tashkeel
+│       ├── router.py                # /speech/stt, /speech/tts, /speech/voices, /speech/demo-turn
+│       ├── latency.py               # Stage timers & P50/P95/mean statistical aggregators
+│       ├── text_utils.py            # TTS sanitization & WER normalization
+│       └── config.py                # Voice mappings, model IDs, and audio limits
+├── frontend/
+│   ├── index.html                   # Responsive RTL Arabic customer-support web interface
+│   ├── style.css                    # Modern dark theme, recording pulse animations & latency cards
+│   └── app.js                       # MediaRecorder capture, TTS/voice selectors & client latency clock
+├── benchmarks/
+│   ├── test_audio/                  # 30 Arabic audio clips across 7 categories + references.json
+│   ├── run_stt_accuracy.py          # Evaluates normalized Arabic WER across 3 Whisper models
+│   ├── run_latency.py               # 32-turn voice pipeline & TTS latency benchmark
+│   ├── run_agent_eval.py            # 10-scenario live conversational agent benchmark
+│   └── results/                     # Generated CSV benchmark results
+├── tests/
+│   ├── test_speech_unit.py          # Speech normalization, silence guard, & pipeline unit tests
+│   ├── test_agent_unit.py           # FAQ retrieval, memory, confirmation gate, & escalation tests
+│   ├── test_backend.py              # FastAPI endpoints, auth, rate-limit, SMTP/Resend/Telegram mocks
+│   ├── test_hf_tts.py               # Local TinyVoca WAV synthesis & fallback tests
+│   └── test_elevenlabs_tts.py       # ElevenLabs synthesis & quota fallback tests
+├── report/                          # LaTeX report sections & benchmark figures
+├── scripts/
+│   └── deploy_hf.sh                 # Clean binary-free snapshot deployer for Hugging Face Spaces
+├── Dockerfile                       # Production Python 3.12-slim non-root container image
+├── docker-compose.yml               # One-command local container orchestration with HF cache volume
+├── requirements.txt                 # Production runtime dependencies
+├── requirements-dev.txt             # Runtime + pytest, jiwer, matplotlib
+└── .env.example                     # Complete environment variable template
 ```
 
 ---
 
+<a id="installation"></a>
 ## 🛠️ Installation & Setup
 
-### 1. Clone & Set Up Virtual Environment
+### Prerequisites
+- **Python 3.11 or 3.12+** (or **Docker** / **Docker Compose**)
+- Free API key from **[Groq Console](https://console.groq.com/)** (powers ultra-fast Whisper STT & Qwen/Llama LLM inference)
+- *(Optional)* **[OpenRouter API Key](https://openrouter.ai/)** (LLM fallback), **[ElevenLabs API Key](https://elevenlabs.io/)**, **Gmail App Password / Resend API Key**, and **Telegram Bot Token**
+
+### 1. Clone the Repository & Create a Virtual Environment
+
 ```bash
-git clone https://github.com/cellula-technologies/arabic-ai-voice-agent.git
+git clone https://github.com/Osama2004o/arabic-ai-voice-agent.git
 cd arabic-ai-voice-agent
 
 python -m venv venv
-# Windows:
-.\venv\Scripts\activate
-# Linux/macOS:
+# Windows (PowerShell):
+.\venv\Scripts\Activate.ps1
+# Linux / macOS:
 source venv/bin/activate
 ```
 
 ### 2. Install Dependencies
+
 ```bash
-pip install -r requirements-dev.txt   # or requirements.txt for runtime only
+# Full setup (includes pytest, jiwer, and matplotlib for tests & benchmarks):
+pip install -r requirements-dev.txt
+
+# Or lightweight production runtime only:
+pip install -r requirements.txt
 ```
 
 ### 3. Configure Environment Variables
+
 ```bash
+# Linux / macOS / Git Bash:
 cp .env.example .env
-```
-Fill in at least `GROQ_API_KEY` / `OPENROUTER_API_KEY`.
-- **TTS Engine:** Choose `TTS_PROVIDER=huggingface` (offline CPU), `TTS_PROVIDER=edge` (free, zero setup), or `TTS_PROVIDER=elevenlabs` (with `ELEVENLABS_API_KEY`).
-- **Email and Telegram:** Optional. When not configured, the agent runs in "simulated" mode and logs sends. See [Email and Telegram setup](#-email-and-telegram-setup).
 
----
-
-## 🚀 Running the Application
-
-### Launch Standalone Server:
-```bash
-uvicorn app.main:app --reload --port 8000
-```
-Open your browser at **`http://localhost:8000`**.
-
-1. Click the **Microphone** button to speak in Arabic (Egyptian colloquial or MSA).
-2. Click again to stop.
-3. The assistant will transcribe your speech, generate an answer, and speak it aloud immediately.
-4. Select between **Hugging Face CPU**, **ElevenLabs**, and **Edge-TTS** engines, and choose your preferred voice (**Female** or **Male**) in the top header.
-5. Inspect the live **Latency Panel** on the right side to verify stage-by-stage timings and whether the turn met the **< 3.0s** standard.
-
----
-
-## 🔌 Backend API
-
-Interactive docs: **`http://localhost:8000/docs`**
-
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/health` | Status, version, and which integrations are live |
-| `POST` | `/chat/text` | `{"text": "...", "session_id": "...", "tts_provider": "..."}` → agent reply, action, confirmation flags |
-| `POST` | `/chat/voice` | multipart `audio`, `voice` (`female`/`male`), `tts_provider` (`edge`/`elevenlabs`/`huggingface`), `session_id` → transcript, reply, base64 audio, timings |
-| `POST` | `/send-email` | `{"to", "subject", "body"}` — requires `X-API-Key` |
-| `POST` | `/send-telegram` | `{"message"}` — requires `X-API-Key` |
-| `POST` | `/speech/stt` | Speech-to-text stage |
-| `POST` | `/speech/tts` | Text-to-speech stage with `provider` (`edge` or `elevenlabs`) and `voice` |
-| `GET` | `/speech/voices` | Available voices; accepts `?provider=...` query param and returns list of supported providers |
-| `POST` | `/speech/demo-turn` | Voice turn with the stub LLM (testing only) |
-
-```bash
-curl -X POST http://localhost:8000/chat/text -H "Content-Type: application/json" \
-     -d '{"text": "عايز أعرف حالة طلبي", "session_id": "demo1"}'
-
-curl -X POST http://localhost:8000/send-telegram -H "X-API-Key: $API_KEY" \
-     -H "Content-Type: application/json" -d '{"message": "اختبار من وكيل خدمة العملاء"}'
+# Windows PowerShell:
+Copy-Item .env.example .env
 ```
 
-**How the agent sends messages:** the agent never sends anything directly. When a customer asks for
-an email or Telegram message, it prepares the message and asks for confirmation. Only after the customer
-confirms ("نعم", "ابعت", …) does the backend send it through the integrations below. If delivery fails,
-the agent tells the customer instead of claiming success.
-
-**Security:** `/send-email` and `/send-telegram` require the `X-API-Key` header when `API_KEY` is set
-(in `APP_ENV=production` they refuse every request until it is set). All sends, including those triggered by
-the agent, are rate-limited (`NOTIFY_RATE_LIMIT_PER_MIN`). `EMAIL_ALLOWED_DOMAINS` can restrict recipients.
+Open `.env` and set `GROQ_API_KEY` (plus any optional TTS or notification keys described below).
 
 ---
 
-## 🔊 Text-to-Speech (TTS) Setup
+<a id="configuration"></a>
+## 🔧 Configuration Guide (TTS, Email, Telegram)
 
-The application supports three distinct TTS engines, configurable via `.env` or switched dynamically live from the web UI:
+### Core Environment Variables (`.env`)
 
-### 1. Microsoft Edge-TTS (Free & Unlimited)
-- **Zero API keys required.** High-quality neural Arabic voices streamed over WebSocket.
-- Voices:
-  - Female: `ar-EG-SalmaNeural` (Egyptian)
-  - Male: `ar-EG-ShakirNeural` (Egyptian)
-- In `.env`:
-  ```ini
-  TTS_PROVIDER=edge
-  DEFAULT_VOICE=female
-  ```
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `GROQ_API_KEY` | *(Required)* | Groq API key for `whisper-large-v3-turbo` STT and primary agent LLM |
+| `OPENROUTER_API_KEY` | *(Optional)* | OpenRouter API key for fallback LLM routing |
+| `STT_PROVIDER` | `groq` | `groq` (cloud LPU, `< 1s`) or `local` (`faster-whisper` CPU) |
+| `AGENT_LLM_PROVIDER` | `groq` | `groq` or `openrouter` |
+| `AGENT_LLM_MODEL` | `qwen/qwen3.8-27b` | Primary conversational agent model |
+| `AGENT_DEFAULT_DIALECT` | `egyptian` | Default dialect register (`egyptian` or `msa`) |
+| `TTS_PROVIDER` | `huggingface` / `elevenlabs` / `edge` | Default server TTS engine (can also be switched per-turn in the Web UI) |
+| `DEFAULT_VOICE` | `female` | `female`, `male`, `female_msa`, or `male_msa` |
+| `APP_ENV` | `development` | `development` or `production` (enforces `API_KEY` on notification routes) |
+| `API_KEY` | — | Secret `X-API-Key` header required by `/send-email` and `/send-telegram` |
+| `NOTIFY_RATE_LIMIT_PER_MIN` | `5` | Max outbound notifications per minute per client IP / agent channel |
 
-### 2. ElevenLabs (High-Fidelity Neural)
-- Ultra-natural synthetic voices using the `eleven_multilingual_v2` model.
-- **Free Tier Requirement:** Free accounts must use pre-made default voices. Community/Library voices are restricted by ElevenLabs to paid plans (HTTP 402).
-- Supported pre-made voices:
-  - Female: **Sarah** (`EXAVITQu4vr4xnSDxMaL`)
-  - Male: **Adam** (`pNInz6obpgDQGcFmaJgB`)
-- In `.env`:
-  ```ini
-  TTS_PROVIDER=elevenlabs
-  ELEVENLABS_API_KEY=your_elevenlabs_api_key_here
-  ELEVENLABS_MODEL_ID=eleven_multilingual_v2
-  ELEVENLABS_VOICE_FEMALE=EXAVITQu4vr4xnSDxMaL
-  ELEVENLABS_VOICE_MALE=pNInz6obpgDQGcFmaJgB
-  ```
-- **Automatic Quota Protection & Fallback:** If `ELEVENLABS_API_KEY` is missing or character quotas are exceeded, the pipeline automatically and transparently falls back to Edge-TTS. In addition, startup audio cache warmup uses Edge-TTS to conserve ElevenLabs quota.
+### Choosing a TTS Provider
 
-### 3. Hugging Face CPU (TinyVoca Arabic)
-- **100% Offline & Free:** Ultra-compact 4.5M parameter Modern Standard Arabic (فصحى) TTS model (`oddadmix/tiny-voca-arabic`) running completely on local CPU via ONNX Runtime without external network requests or API costs.
-- **Sub-400ms Synthesis:** Uses a non-autoregressive `CATTEncoderOnly` diacritization transformer that processes the entire sentence in a **single parallel forward pass (~48ms)** rather than sequential character-by-character decoding, bringing total turn TTS latency to **~395ms**.
-- **Calibrated Voice Modulations:**
-  - **Female:** Natural native female voice profile (~247 Hz fundamental frequency).
-  - **Male:** Calibrated masculine vocal register (~150–160 Hz F0) achieved via downward pitch shifting (`pitch_shift = -11.0`, `pitch_range = 0.55`).
-- **Full-Message Audio Playback:** Text preprocessing accommodates complete conversational replies (up to 1,000 characters) without premature cut-offs or mid-sentence truncation.
-- **Dynamic Threading & Warmup:** Automatically allocates optimal CPU threads (`min(6, cpu_count // 2)`) and pre-warms ONNX sessions in the background on startup to eliminate cold-start lag.
-- In `.env`:
-  ```ini
-  TTS_PROVIDER=huggingface
-  HF_TTS_MODEL=oddadmix/tiny-voca-arabic
-  DEFAULT_VOICE=female
-  ```
+1. **Hugging Face TinyVoca CPU (`TTS_PROVIDER=huggingface`) — Fastest (`< 3.0s` Turn Latency), 100% Free & Offline:**
+   ```ini
+   TTS_PROVIDER=huggingface
+   HF_TTS_MODEL=oddadmix/tiny-voca-arabic
+   DEFAULT_VOICE=female
+   ```
+   Automatically downloads and caches the lightweight ONNX weights on first run and synthesizes 24 kHz WAV speech in **~395 ms** on CPU.
 
----
+2. **ElevenLabs (`TTS_PROVIDER=elevenlabs`) — High-Fidelity Cloud Neural Voices:**
+   ```ini
+   TTS_PROVIDER=elevenlabs
+   ELEVENLABS_API_KEY=your_elevenlabs_api_key_here
+   ELEVENLABS_MODEL_ID=eleven_multilingual_v2
+   ELEVENLABS_VOICE_FEMALE=EXAVITQu4vr4xnSDxMaL   # Sarah (Free-tier compatible)
+   ELEVENLABS_VOICE_MALE=pNInz6obpgDQGcFmaJgB     # Adam (Free-tier compatible)
+   ```
+   Automatically falls back to `Edge-TTS` if the API key is omitted or free character quota is exhausted.
 
-## 📨 Email and Telegram Setup
+3. **Microsoft Edge-TTS (`TTS_PROVIDER=edge`) — Zero-Setup Egyptian Neural Voices:**
+   ```ini
+   TTS_PROVIDER=edge
+   DEFAULT_VOICE=female
+   ```
+   Streams `ar-EG-SalmaNeural` (Female) and `ar-EG-ShakirNeural` (Male) with zero API keys required.
 
-### Email via Gmail (SMTP)
-1. Enable 2-Step Verification on the Google account.
-2. Create an **App Password**: Google Account → Security → App passwords.
-3. In `.env`:
+### Setting Up Email & Telegram Integrations *(Optional — Simulated Locally if Omitted)*
+
+<details>
+<summary><b>📧 Option A: Gmail SMTP Setup</b></summary>
+
+1. Enable **2-Step Verification** on your Google Account.
+2. Generate a 16-character **App Password** under *Google Account → Security → App passwords*.
+3. Add to `.env`:
    ```ini
    EMAIL_PROVIDER=smtp
    SMTP_HOST=smtp.gmail.com
    SMTP_PORT=587
    SMTP_USERNAME=you@gmail.com
-   SMTP_PASSWORD=<16-character app password>
+   SMTP_PASSWORD=your_16_char_app_password
    EMAIL_FROM=you@gmail.com
+   EMAIL_FROM_NAME=خدمة العملاء
    ```
+</details>
 
-### Email via Resend (if your host blocks SMTP)
-Many free hosting tiers block outbound SMTP ports. Resend uses HTTPS instead:
+<details>
+<summary><b>📧 Option B: Resend HTTPS API (Recommended on Cloud Hosts Blocking SMTP)</b></summary>
+
+Many free cloud platforms (Render, Hugging Face Spaces) block outbound SMTP ports (`25`/`465`/`587`). Use Resend over HTTPS instead:
 ```ini
 EMAIL_PROVIDER=resend
-RESEND_API_KEY=re_...
-EMAIL_FROM=onboarding@resend.dev   # or an address on your verified domain
+RESEND_API_KEY=re_your_api_key
+EMAIL_FROM=onboarding@resend.dev
 ```
+</details>
 
-### Telegram
-1. In Telegram, message **@BotFather** → `/newbot` → copy the token.
-2. Send any message to your new bot.
-3. Open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `result[0].message.chat.id`.
-4. In `.env`:
+<details>
+<summary><b>✈️ Telegram Bot Setup</b></summary>
+
+1. Message **[@BotFather](https://t.me/BotFather)** on Telegram → send `/newbot` → copy the HTTP API token.
+2. Send any message (e.g., `/start`) to your new bot from your Telegram account.
+3. Visit `https://api.telegram.org/bot<YOUR_TOKEN>/getUpdates` and copy `result[0].message.chat.id`.
+4. Add to `.env`:
    ```ini
-   TELEGRAM_BOT_TOKEN=123456:ABC...
+   TELEGRAM_BOT_TOKEN=123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ
    TELEGRAM_CHAT_ID=123456789
    ```
-
-Check `GET /health`: `"integrations": {"email": true, "telegram": true}` means both are live.
+5. Verify via `GET /health` → `"integrations": {"email": true, "telegram": true}`.
+</details>
 
 ---
 
-## 🐳 Docker
+<a id="running"></a>
+## 🚀 Running the Application
+
+Start the FastAPI server with Uvicorn:
+
+```bash
+uvicorn app.main:app --reload --port 8000
+```
+
+Open **`http://localhost:8000`** in your browser:
+
+1. **Select TTS Engine & Voice:** Choose between **Hugging Face CPU**, **ElevenLabs**, or **Edge-TTS**, and toggle **Female** or **Male** voice in the top control bar.
+2. **Speak in Arabic:** Click the **Microphone** button, speak naturally in **Egyptian Arabic** or **MSA** (e.g., *"عايز أعرف مصاريف الشحن للقاهرة كام؟"* or *"طلبي رقم ١٢٣٤٥ اتأخر، ابعتلي ملخص على تيليجرام"*), and click again to stop.
+3. **Confirm Actions Safely:** When asking the agent to send an Email or Telegram notification, reply *"أيوة ابعت"* or *"نعم"* when prompted to approve delivery.
+4. **Monitor Real-Time Latency:** Check the live **Latency Panel** to inspect `STT`, `LLM`, `TTS`, and client-perceived end-to-end response time against the **`< 3.0s`** target.
+
+---
+
+<a id="api-reference"></a>
+## 🔌 Backend API Reference
+
+Interactive Swagger UI documentation is available at **`http://localhost:8000/docs`**.
+
+| Method | Endpoint | Auth | Description |
+| :---: | :--- | :---: | :--- |
+| `GET` | `/health` | Public | Service health, active STT/TTS providers, and live Email/Telegram status |
+| `POST` | `/chat/voice` | Public | Full voice turn (`audio`, `voice`, `tts_provider`, `session_id`) → transcript, reply, base64 audio, `timings_ms` |
+| `POST` | `/chat/text` | Public | Text turn (`text`, `session_id`) → reply, `action`, `needs_confirmation`, `needs_human`, extracted slots, `latency_ms` |
+| `POST` | `/send-email` | `X-API-Key` | Direct rate-limited email dispatch (`to`, `subject`, `body`) |
+| `POST` | `/send-telegram` | `X-API-Key` | Direct rate-limited Telegram notification (`message`) |
+| `POST` | `/speech/stt` | Public | Standalone Arabic speech-to-text transcription |
+| `POST` | `/speech/tts` | Public | Standalone Arabic text-to-speech synthesis (`text`, `voice`, `provider`) |
+| `GET` | `/speech/voices` | Public | Lists supported TTS providers and available male/female voices |
+| `POST` | `/speech/demo-turn` | Public | Lightweight voice pipeline test endpoint using the LLM stub |
+
+### Example API Calls
+
+```bash
+# 1. Conversational text turn (Egyptian Arabic)
+curl -X POST http://localhost:8000/chat/text \
+  -H "Content-Type: application/json" \
+  -d '{"text": "مصاريف الشحن للقاهرة كام؟", "session_id": "demo_session"}'
+
+# 2. Full end-to-end voice turn using the < 3s Hugging Face TinyVoca engine
+curl -X POST http://localhost:8000/chat/voice \
+  -F "audio=@benchmarks/test_audio/eg_clear_03.mp3" \
+  -F "voice=female" \
+  -F "tts_provider=huggingface" \
+  -F "session_id=demo_session"
+
+# 3. Protected Telegram notification
+curl -X POST http://localhost:8000/send-telegram \
+  -H "X-API-Key: your_api_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"message": "تم استلام طلب التصعيد للعميل بنجاح"}'
+```
+
+---
+
+<a id="deployment"></a>
+## 🐳 Docker & Cloud Deployment
+
+### Run Locally with Docker Compose
 
 ```bash
 docker compose up --build
 ```
-Open `http://localhost:8000`. The container reads `.env`, runs as a non-root user, and has a health check on `/health`.
 
-Without Compose:
+The container runs as a non-root user (`uid 1000`), persists downloaded Hugging Face / Whisper weights in a named volume (`hf-cache`), and exposes `http://localhost:8000` with an automatic `/health` check.
+
+Or build and run directly with Docker:
+
 ```bash
 docker build -t arabic-ai-voice-agent .
 docker run --env-file .env -p 8000:8000 arabic-ai-voice-agent
 ```
 
----
+### Cloud Hosting Options
 
-## ☁️ Deployment
+> **Note:** Browser microphone capture (`navigator.mediaDevices.getUserMedia`) requires **HTTPS** in production, which all platforms below provide out of the box. Set `APP_ENV=production` and a strong `API_KEY` in your platform's secret manager.
 
-Set `APP_ENV=production`, a strong `API_KEY`, and the other variables from `.env.example` as the platform's
-environment variables / secrets (never commit `.env`). Use `STT_PROVIDER=groq`: free CPU instances are too slow for local Whisper.
+1. **Hugging Face Spaces *(Recommended Free Tier — 2 vCPU / 16 GB RAM)*:**
+   - Create a new **Docker** Space on Hugging Face and add your `.env` secrets under **Settings → Variables and secrets** (use `EMAIL_PROVIDER=resend` since Spaces block outbound SMTP).
+   - Deploy a clean snapshot (automatically strips benchmark `.mp3`/`.wav`/`.png` binaries rejected without Git LFS):
+     ```bash
+     git remote add space https://huggingface.co/spaces/<username>/<space-name>
+     bash scripts/deploy_hf.sh
+     ```
+   - Open `https://<username>-<space-name>.hf.space` directly to grant browser microphone permissions.
 
-**Render**
-1. New → Web Service → connect the GitHub repo → Runtime: **Docker**.
-2. Add the environment variables. Health check path: `/health`.
-3. Render sets `$PORT` automatically. The public URL is `https://<name>.onrender.com`.
-4. Free instances sleep when idle (the first request takes ~1 minute) and block SMTP → use `EMAIL_PROVIDER=resend`.
-
-**Railway**
-1. New Project → Deploy from GitHub repo (the Dockerfile is detected).
-2. Add the variables, then Settings → Networking → Generate Domain.
-
-**Hugging Face Spaces** (recommended free option: 2 vCPU / 16 GB RAM, enough for local Whisper)
-1. Create a Space: **New → Space**, SDK **Docker**, hardware **CPU basic (free)**.
-2. Add every variable from `.env` under **Settings → Variables and secrets** (as secrets). Do not upload `.env`.
-3. The Space settings are already in the front matter at the top of this README (`sdk: docker`, `app_port: 8000`).
-4. Deploy (Git Bash):
-   ```bash
-   git remote add space https://huggingface.co/spaces/<username>/<space-name>   # once
-   bash scripts/deploy_hf.sh
-   ```
-   Use a Hugging Face **write** token (huggingface.co/settings/tokens) as the password.
-   The script pushes a clean snapshot of the current commit **without binary files** (benchmark audio,
-   report figures), because Hugging Face rejects binaries that are not in Git LFS and this repo's history contains some.
-5. Open `https://<username>-<space-name>.hf.space` directly (the microphone may not work inside the huggingface.co page frame).
-6. Spaces block SMTP → use `EMAIL_PROVIDER=resend` for email. Free Spaces sleep after ~48 h without visits.
-
-Microphone recording in the browser requires **HTTPS**, which all three platforms provide.
+2. **Render / Railway:**
+   - Connect the GitHub repository; both platforms auto-detect the root `Dockerfile` and inject `$PORT` automatically. Configure health check path `/health` and set environment variables from `.env.example`.
 
 ---
 
-## 🧪 Testing & Benchmarks
+<a id="benchmarks"></a>
+## 📊 Experimental Results & Benchmarks
 
-### 1. Run Unit Tests
+### 1. End-to-End Voice Latency Summary (`< 3.0s` Target)
+
+| Configuration | STT Mean | Agent LLM Mean | TTS Synthesis | End-to-End Total | `< 3.0s` Target |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Groq Whisper Turbo + LangGraph + HF TinyVoca CPU** | ~383 – 950 ms | ~358 – 483 ms | **~395 ms** | **~1.2s – 2.3s** | **✅ Met** |
+| **Groq Whisper Turbo + LangGraph + Edge-TTS (`SalmaNeural`, Egyptian Shipping)** | 222.8 ms | 281.7 ms | 2,490.1 ms | **2,994.6 ms** | **✅ Met** |
+| **32-Turn Baseline Stress Test (Edge-TTS Mixed `Salma` + Throttled `Shakir`)** | 1,280.2 ms | 676.1 ms | 10,649.5 ms | 12,606.0 ms | Motivated TinyVoca CPU |
+
+### 2. Speech-to-Text Accuracy (Normalized Arabic WER Across 30 Clips)
+
+Evaluated across 7 acoustic categories (`MSA clear`, `Egyptian clear`, `Egyptian slang`, `Noisy`, `Fast/Unclear`, `Numbers/IDs`, and `Silence`):
+
+| Speech Category | Groq `whisper-large-v3-turbo` | Groq `whisper-large-v3` | Local `faster-whisper` (CPU Fallback) |
+| :--- | :---: | :---: | :---: |
+| **MSA, Clear** | **2.1%** | **2.1%** | 42.7% |
+| **Egyptian Arabic, Clear** | **15.7%** | **12.3%** | 59.7% |
+| **Egyptian Slang / Informal** | 42.7% | **27.4%** | 70.1% |
+| **Noisy Background** | 39.4% | **29.5%** | 66.7% |
+| **Numbers & Order IDs** | **56.4%** | 60.6% | 63.8% |
+| **Silence Rejection (with Guard)** | **100% Intercepted** | **100% Intercepted** | **100% Intercepted** |
+
+![STT Word Error Rate Comparison](report/wer_comparison.png)
+
+### 3. Live Conversational Agent Evaluation (10 Scenarios — **10/10 Passed**)
+
+Executed against live Groq LLM inference (`benchmarks/run_agent_eval.py`), achieving **100% pass rate** and **482.53 ms mean latency** (**P95: 688.95 ms**, well within the `≤ 1,000 ms` reasoning budget):
+
+| # | Evaluation Scenario | Verified Behavior | Status | Latency (ms) |
+| :-: | :--- | :--- | :---: | :---: |
+| 1 | Arabic FAQ question (MSA) | Grounded store answer in plain Arabic | ✅ PASS | 545.7 |
+| 2 | Egyptian Arabic shipping query | Automatic ECA dialect match + Cairo fee | ✅ PASS | 244.2 |
+| 3 | Multi-turn follow-up & memory | Retained customer name & order `12345` | ✅ PASS | 320.9 |
+| 4 | Delayed-order complaint | Empathy-first apology + resolution steps | ✅ PASS | 369.3 |
+| 5 | Out-of-scope / unknown question | Polite refusal with zero hallucination | ✅ PASS | 232.1 |
+| 6 | Email request + confirmation | Staged → user confirmed → `send_email` | ✅ PASS | 689.0 |
+| 7 | Telegram request + confirmation | Staged → user confirmed → `send_telegram` | ✅ PASS | 1,410.7 |
+| 8 | Confirmation rejection | User replied *"لا"* → cancelled, 0 sends | ✅ PASS | 229.5 |
+| 9 | Human escalation request | `needs_human=True` + escalation ticket logged | ✅ PASS | 493.6 |
+| 10 | Missing email safeguard | Blocked fabrication & asked for customer email | ✅ PASS | 290.5 |
+
+---
+
+<a id="testing"></a>
+## 🧪 Testing & Reproducibility
+
 ```bash
+# 1. Run the complete offline & unit test suite (speech, agent, backend, TTS providers)
 pytest -v
 
-# Or run local offline TTS tests specifically:
+# 2. Run local Hugging Face TinyVoca CPU synthesis tests specifically
 pytest tests/test_hf_tts.py -v
-```
 
-### 2. Run STT Accuracy Benchmark (Word Error Rate)
-Transcribes all 30 benchmark clips across Groq Whisper Large-v3-Turbo, Groq Whisper Large-v3, and local Faster-Whisper Small:
-```bash
+# 3. Reproduce STT Word Error Rate (WER) benchmark (-> benchmarks/results/stt_accuracy.csv)
 python benchmarks/run_stt_accuracy.py
-```
-Outputs: `benchmarks/results/stt_accuracy.csv`.
 
-### 3. Run Latency Benchmark
-Executes 32 full conversational voice turns, logs per-stage latency, and computes P95 and percentage meeting $< 3.0$ seconds:
-```bash
+# 4. Reproduce 10-scenario live LangGraph agent evaluation (-> benchmarks/results/agent_eval.csv)
+python benchmarks/run_agent_eval.py
+
+# 5. Reproduce end-to-end voice latency benchmark (-> benchmarks/results/latency.csv)
 python benchmarks/run_latency.py
-```
-Outputs: `benchmarks/results/latency.csv` and `benchmarks/results/tts_latency.csv`.
 
-### 4. Generate Report Plots
-```bash
+# 6. Regenerate report plots in report/
 python report/plot_benchmarks.py
 ```
-Outputs publication figures in `report/`:
-- `latency_breakdown.png`
-- `latency_distribution.png`
-- `wer_comparison.png`
 
 ---
 
-## 👥 Team Integration Notes
-See [INTEGRATION_NOTES.md](INTEGRATION_NOTES.md) for the exact async signature contracts with **Member 2 (Conversational Agent)** and **Member 3 (FastAPI Deployment)**.
+<a id="license"></a>
+## 📄 License
+
+This project is licensed under the [Apache License 2.0](LICENSE).
